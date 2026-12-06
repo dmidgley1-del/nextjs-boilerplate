@@ -8,16 +8,38 @@ const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
 );
 
-export default function FamilyHub() {
-  const [members, setMembers] = useState<any[]>([]);
-  const [activeId, setActiveId] = useState('dave');
-  const [tab, setTab] = useState<'tonight' | 'bath_laundry' | 'groceries' | 'chores' | 'more'>('tonight');
-  const [editingProfile, setEditingProfile] = useState(false);
+function urlBase64ToUint8Array(base64String: string) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) outputArray[i] = rawData.charCodeAt(i);
+  return outputArray;
+}
 
-  // Core data states
+export default function FamilyHub() {
+  const [session, setSession] = useState<any>(null);
+  const [loadingAuth, setLoadingAuth] = useState(true);
+  const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [signupName, setSignupName] = useState('');
+  const [signupRole, setSignupRole] = useState<'household' | 'extended'>('household');
+  const [isMechanic, setIsMechanic] = useState(false);
+  const [authError, setAuthError] = useState('');
+
+  const [myProfile, setMyProfile] = useState<any>(null);
+  const [allProfiles, setAllProfiles] = useState<any[]>([]);
+  const [tab, setTab] = useState<'tonight' | 'schedule' | 'groceries' | 'chores' | 'garage' | 'more'>('tonight');
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [pushEnabled, setPushEnabled] = useState(false);
+
+  // Data collections
   const [dinners, setDinners] = useState<any[]>([]);
   const [votes, setVotes] = useState<any[]>([]);
   const [slots, setSlots] = useState<any[]>([]);
+  const [swaps, setSwaps] = useState<any[]>([]);
+  const [shifts, setShifts] = useState<any[]>([]);
   const [groceries, setGroceries] = useState<any[]>([]);
   const [chores, setChores] = useState<any[]>([]);
   const [events, setEvents] = useState<any[]>([]);
@@ -25,50 +47,97 @@ export default function FamilyHub() {
   const [vehicles, setVehicles] = useState<any[]>([]);
   const [ledger, setLedger] = useState<any[]>([]);
 
-  // Form inputs
+  // Tonight inputs
   const [dinnerInput, setDinnerInput] = useState('');
-  const [dairyFree, setDairyFree] = useState(false);
   const [dinnerNote, setDinnerNote] = useState('');
+
+  // Schedule & Clash inputs
+  const [slotType, setSlotType] = useState<'primary_bath' | 'kids_bath' | 'laundry'>('kids_bath');
+  const [slotDate, setSlotDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [slotTime, setSlotTime] = useState('07:00');
+  const [slotMins, setSlotMins] = useState(20);
+  const [clashInfo, setClashInfo] = useState<{
+    conflictSlot: any;
+    desiredStart: Date;
+    desiredEnd: Date;
+    altBefore: Date;
+    altAfter: Date;
+  } | null>(null);
+  const [swapNote, setSwapNote] = useState('');
+
+  // Work / School Shift inputs
+  const [shiftTitle, setShiftTitle] = useState('');
+  const [shiftDate, setShiftDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [shiftStart, setShiftStart] = useState('07:00');
+  const [shiftEnd, setShiftEnd] = useState('16:00');
+  const [autoShowerBeforeShift, setAutoShowerBeforeShift] = useState(false);
+  const [autoBathRoom, setAutoBathRoom] = useState<'primary_bath' | 'kids_bath'>('primary_bath');
+
+  // Groceries, Chores, Garage, More inputs
   const [groceryInput, setGroceryInput] = useState('');
   const [choreInput, setChoreInput] = useState('');
   const [eventInput, setEventInput] = useState('');
   const [recipeTitle, setRecipeTitle] = useState('');
   const [recipeIngredients, setRecipeIngredients] = useState('');
-  const [carName, setCarName] = useState('2021 GMC Acadia Denali');
-  const [carService, setCarService] = useState('');
-  const [carMiles, setCarMiles] = useState('');
+  const [carName, setCarName] = useState('');
+  const [carOdometer, setCarOdometer] = useState('');
+  const [carServiceType, setCarServiceType] = useState('Oil Change');
+  const [carDueOdometer, setCarDueOdometer] = useState('');
+  const [carDueDate, setCarDueDate] = useState('');
+  const [billType, setBillType] = useState<'allowance' | 'money_request' | 'bill'>('allowance');
   const [billTitle, setBillTitle] = useState('');
   const [billAmount, setBillAmount] = useState('');
-  const [billType, setBillType] = useState<'bill' | 'allowance' | 'money_request'>('allowance');
 
-  const activeUser = members.find((m) => m.member_id === activeId) || {
-    member_id: 'dave',
-    display_name: 'Dave',
-    role: 'household',
-    color_hex: '#2563eb',
-    emoji: '⚡',
-    tagline: '',
-    dinner_status: 'in',
-  };
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+      setLoadingAuth(false);
+    });
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, sess) => {
+      setSession(sess);
+    });
+    return () => listener.subscription.unsubscribe();
+  }, []);
 
-  async function loadAll() {
-    const [mRes, dRes, vRes, sRes, gRes, cRes, eRes, rRes, vehRes, lRes] = await Promise.all([
-      supabase.from('hub_member_state').select('*').order('member_id'),
-      supabase.from('dinner_options').select('*').order('created_at', { ascending: false }),
-      supabase.from('hub_votes').select('*'),
-      supabase.from('resource_slots').select('*').order('end_time', { ascending: false }),
+  async function sendPush(targetUserIds: string[], title: string, body: string) {
+    if (!targetUserIds.length) return;
+    await fetch('/api/push', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetUserIds, title, body }),
+    }).catch(() => {});
+  }
+
+  async function loadAll(userId: string) {
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+
+    const [pRes, dRes, vRes, sRes, swRes, shRes, gRes, cRes, eRes, rRes, vehRes, lRes] = await Promise.all([
+      supabase.from('app_profiles').select('*').order('display_name'),
+      supabase.from('dinner_options').select('*').gte('created_at', startOfToday.toISOString()).order('created_at', { ascending: false }),
+      supabase.from('app_votes').select('*'),
+      supabase.from('resource_slots').select('*').order('start_time', { ascending: true }),
+      supabase.from('slot_swaps').select('*').eq('status', 'pending'),
+      supabase.from('member_shifts').select('*').order('start_time', { ascending: true }),
       supabase.from('grocery_items').select('*').order('created_at', { ascending: false }),
       supabase.from('chores').select('*').order('id', { ascending: true }),
       supabase.from('family_events').select('*').order('event_start', { ascending: true }),
       supabase.from('recipes').select('*').order('id', { ascending: false }),
-      supabase.from('vehicle_logs').select('*').order('service_date', { ascending: false }),
-      supabase.from('member_ledger').select('*').order('created_at', { ascending: false }),
+      supabase.from('family_vehicles').select('*').order('updated_at', { ascending: false }),
+      supabase.from('private_ledger').select('*').eq('owner_id', userId).order('created_at', { ascending: false }),
     ]);
 
-    if (mRes.data && mRes.data.length > 0) setMembers(mRes.data);
+    if (pRes.data) {
+      setAllProfiles(pRes.data);
+      const mine = pRes.data.find((p) => p.id === userId);
+      setMyProfile(mine || null);
+      if (mine?.push_subscription) setPushEnabled(true);
+    }
     if (dRes.data) setDinners(dRes.data);
     if (vRes.data) setVotes(vRes.data);
     if (sRes.data) setSlots(sRes.data);
+    if (swRes.data) setSwaps(swRes.data);
+    if (shRes.data) setShifts(shRes.data);
     if (gRes.data) setGroceries(gRes.data);
     if (cRes.data) setChores(cRes.data);
     if (eRes.data) setEvents(eRes.data);
@@ -78,91 +147,273 @@ export default function FamilyHub() {
   }
 
   useEffect(() => {
-    loadAll();
-  }, []);
+    if (session?.user?.id) loadAll(session.user.id);
+  }, [session]);
 
-  // Dinner Status (Exception-only: defaults to 'in')
-  async function setDinnerStatus(status: 'in' | 'late' | 'out') {
-    await supabase
-      .from('hub_member_state')
-      .update({ dinner_status: status, dinner_note: status === 'in' ? '' : dinnerNote })
-      .eq('member_id', activeUser.member_id);
-    setDinnerNote('');
-    loadAll();
+  async function handleAuth(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthError('');
+    if (authMode === 'login') {
+      const { error } = await supabase.auth.signInWithPassword({ email, password });
+      if (error) setAuthError(error.message);
+    } else {
+      const { data, error } = await supabase.auth.signUp({ email, password });
+      if (error) {
+        setAuthError(error.message);
+        return;
+      }
+      if (data.user) {
+        await supabase.from('app_profiles').insert({
+          id: data.user.id,
+          email,
+          display_name: signupName.trim() || email.split('@')[0],
+          role: signupRole,
+          is_mechanic: isMechanic,
+          color_hex: isMechanic ? '#2563eb' : '#10b981',
+          emoji: isMechanic ? '⚡' : '🏡',
+        });
+        loadAll(data.user.id);
+      }
+    }
   }
 
-  // Dinner Poll + Thumbs Up / Down
+  async function enablePushNotifications() {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+      alert('On iPhone, tap Share -> Add to Home Screen first, then open the app from your Home Screen icon to enable alerts.');
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') return;
+
+    const reg = await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY!),
+    });
+
+    await supabase.from('app_profiles').update({ push_subscription: sub.toJSON() }).eq('id', myProfile.id);
+    setPushEnabled(true);
+    alert('Lock-screen notifications enabled!');
+  }
+
+  // Dinner Status & Poll
+  async function setDinnerStatus(status: 'in' | 'late' | 'out') {
+    await supabase
+      .from('app_profiles')
+      .update({ dinner_status: status, dinner_note: status === 'in' ? '' : dinnerNote })
+      .eq('id', myProfile.id);
+    setDinnerNote('');
+    loadAll(myProfile.id);
+  }
+
   async function addDinner(e: React.FormEvent) {
     e.preventDefault();
     if (!dinnerInput.trim()) return;
     await supabase.from('dinner_options').insert({
-      title: `${dinnerInput.trim()} (${activeUser.display_name})`,
-      dairy_free: dairyFree,
+      title: dinnerInput.trim(),
+      owner_id: myProfile.id,
+      owner_name: myProfile.display_name,
     });
     setDinnerInput('');
-    setDairyFree(false);
-    loadAll();
+    loadAll(myProfile.id);
+  }
+
+  async function deleteDinner(id: string) {
+    await supabase.from('dinner_options').delete().eq('id', id).eq('owner_id', myProfile.id);
+    loadAll(myProfile.id);
   }
 
   async function castVote(optionId: string, voteVal: 1 | -1) {
-    const existing = votes.find((v) => v.option_id === optionId && v.member_id === activeUser.member_id);
+    const existing = votes.find((v) => v.option_id === optionId && v.user_id === myProfile.id);
     if (existing && existing.vote === voteVal) {
-      await supabase.from('hub_votes').delete().eq('option_id', optionId).eq('member_id', activeUser.member_id);
+      await supabase.from('app_votes').delete().eq('option_id', optionId).eq('user_id', myProfile.id);
     } else {
-      await supabase.from('hub_votes').upsert({
-        option_id: optionId,
-        member_id: activeUser.member_id,
-        vote: voteVal,
+      await supabase.from('app_votes').upsert({ option_id: optionId, user_id: myProfile.id, vote: voteVal });
+    }
+    loadAll(myProfile.id);
+  }
+
+  async function toggleLockDinner(option: any) {
+    const nextLocked = !option.is_locked;
+    await supabase.from('dinner_options').update({ is_locked: nextLocked }).eq('id', option.id);
+    if (nextLocked) {
+      const others = allProfiles.filter((p) => p.id !== myProfile.id).map((p) => p.id);
+      sendPush(others, "Tonight's Dinner Locked In!", `${myProfile.display_name} locked in: ${option.title}`);
+    }
+    loadAll(myProfile.id);
+  }
+
+  // Advance Bath/Laundry Booking + Clash Detection
+  async function bookSlot(e?: React.FormEvent, overrideStart?: Date, overrideMins?: number) {
+    if (e) e.preventDefault();
+    const mins = overrideMins || slotMins;
+    const start = overrideStart || new Date(`${slotDate}T${slotTime}:00`);
+    const end = new Date(start.getTime() + mins * 60000);
+
+    // Check overlap for same room/washer
+    const conflict = slots.find(
+      (s) =>
+        s.resource_type === slotType &&
+        new Date(s.start_time) < end &&
+        new Date(s.end_time) > start
+    );
+
+    if (conflict) {
+      const cStart = new Date(conflict.start_time);
+      const cEnd = new Date(conflict.end_time);
+      setClashInfo({
+        conflictSlot: conflict,
+        desiredStart: start,
+        desiredEnd: end,
+        altBefore: new Date(cStart.getTime() - mins * 60000),
+        altAfter: cEnd,
+      });
+      return;
+    }
+
+    setClashInfo(null);
+    const roomLabel =
+      slotType === 'primary_bath' ? 'Primary Bath' : slotType === 'kids_bath' ? "Kids' Bath" : 'Laundry';
+    await supabase.from('resource_slots').insert({
+      resource_type: slotType,
+      owner_id: myProfile.id,
+      owner_name: myProfile.display_name,
+      label: `${myProfile.display_name} — ${roomLabel} (${mins}m)`,
+      start_time: start.toISOString(),
+      end_time: end.toISOString(),
+      is_live_timer: false,
+    });
+    loadAll(myProfile.id);
+  }
+
+  async function deleteSlot(id: string) {
+    await supabase.from('resource_slots').delete().eq('id', id).eq('owner_id', myProfile.id);
+    loadAll(myProfile.id);
+  }
+
+  async function sendSwapRequest() {
+    if (!clashInfo) return;
+    await supabase.from('slot_swaps').insert({
+      slot_id: clashInfo.conflictSlot.id,
+      requester_id: myProfile.id,
+      requester_name: myProfile.display_name,
+      target_user_id: clashInfo.conflictSlot.owner_id,
+      proposed_start: clashInfo.desiredStart.toISOString(),
+      proposed_end: clashInfo.desiredEnd.toISOString(),
+      note: swapNote.trim(),
+    });
+    sendPush(
+      [clashInfo.conflictSlot.owner_id],
+      'Shower / Laundry Swap Request',
+      `${myProfile.display_name} asked to swap your ${clashInfo.conflictSlot.label} slot${swapNote ? `: "${swapNote}"` : ''}`
+    );
+    setSwapNote('');
+    setClashInfo(null);
+    loadAll(myProfile.id);
+  }
+
+  async function respondSwap(swap: any, accept: boolean) {
+    await supabase.from('slot_swaps').update({ status: accept ? 'accepted' : 'declined' }).eq('id', swap.id);
+    if (accept) {
+      // Move the existing slot to the alternate window and assign desired window to requester
+      const original = slots.find((s) => s.id === swap.slot_id);
+      if (original) {
+        const dur = new Date(original.end_time).getTime() - new Date(original.start_time).getTime();
+        const newEndForMe = new Date(new Date(swap.proposed_end).getTime() + dur);
+        await supabase
+          .from('resource_slots')
+          .update({ start_time: swap.proposed_end, end_time: newEndForMe.toISOString() })
+          .eq('id', original.id);
+        await supabase.from('resource_slots').insert({
+          resource_type: original.resource_type,
+          owner_id: swap.requester_id,
+          owner_name: swap.requester_name,
+          label: `${swap.requester_name} (Swapped)`,
+          start_time: swap.proposed_start,
+          end_time: swap.proposed_end,
+        });
+      }
+    }
+    sendPush(
+      [swap.requester_id],
+      `Swap ${accept ? 'Accepted' : 'Declined'}`,
+      `${myProfile.display_name} ${accept ? 'accepted' : 'declined'} your schedule swap request.`
+    );
+    loadAll(myProfile.id);
+  }
+
+  function nudgeLaundry(slot: any) {
+    sendPush(
+      [slot.owner_id],
+      'Laundry Reminder 🧺',
+      `${myProfile.display_name} sent a friendly nudge: your laundry cycle is done!`
+    );
+    alert(`Sent a lock-screen nudge to ${slot.owner_name}!`);
+  }
+
+  // Work & School Shifts
+  async function addShift(e: React.FormEvent) {
+    e.preventDefault();
+    if (!shiftTitle.trim()) return;
+    const sStart = new Date(`${shiftDate}T${shiftStart}:00`);
+    const sEnd = new Date(`${shiftDate}T${shiftEnd}:00`);
+    await supabase.from('member_shifts').insert({
+      owner_id: myProfile.id,
+      owner_name: myProfile.display_name,
+      color_hex: myProfile.color_hex,
+      title: shiftTitle.trim(),
+      start_time: sStart.toISOString(),
+      end_time: sEnd.toISOString(),
+    });
+
+    if (autoShowerBeforeShift) {
+      const shStart = new Date(sStart.getTime() - 35 * 60000);
+      const shEnd = new Date(sStart.getTime() - 15 * 60000);
+      await supabase.from('resource_slots').insert({
+        resource_type: autoBathRoom,
+        owner_id: myProfile.id,
+        owner_name: myProfile.display_name,
+        label: `${myProfile.display_name} — Pre-Shift Shower`,
+        start_time: shStart.toISOString(),
+        end_time: shEnd.toISOString(),
       });
     }
-    loadAll();
+    setShiftTitle('');
+    loadAll(myProfile.id);
   }
 
-  async function toggleLockDinner(id: string, current: boolean) {
-    await supabase.from('dinner_options').update({ is_locked: !current }).eq('id', id);
-    loadAll();
+  async function deleteShift(id: string) {
+    await supabase.from('member_shifts').delete().eq('id', id).eq('owner_id', myProfile.id);
+    loadAll(myProfile.id);
   }
 
-  // Bathroom & Laundry Timers
-  async function startTimer(resource_type: 'primary_bath' | 'kids_bath' | 'laundry', mins: number, label: string) {
-    const now = new Date();
-    const end = new Date(now.getTime() + mins * 60000);
-    await supabase.from('resource_slots').insert({
-      resource_type,
-      member_id: activeUser.member_id,
-      label: `${activeUser.display_name}: ${label} (${mins}m)`,
-      start_time: now.toISOString(),
-      end_time: end.toISOString(),
-      is_live_timer: true,
-    });
-    loadAll();
-  }
-
-  // Groceries
+  // Groceries & Chores
   async function addGrocery(e: React.FormEvent) {
     e.preventDefault();
     if (!groceryInput.trim()) return;
     await supabase.from('grocery_items').insert({
       item_name: groceryInput.trim(),
-      member_id: activeUser.member_id,
+      owner_id: myProfile.id,
+      owner_name: myProfile.display_name,
+      color_hex: myProfile.color_hex,
       is_ordered: false,
     });
     setGroceryInput('');
-    loadAll();
+    loadAll(myProfile.id);
   }
 
   async function toggleGrocery(id: string, current: boolean) {
     await supabase.from('grocery_items').update({ is_ordered: !current }).eq('id', id);
-    loadAll();
+    loadAll(myProfile.id);
   }
 
-  // Chores + Attribution
   async function addChore(e: React.FormEvent) {
     e.preventDefault();
     if (!choreInput.trim()) return;
     await supabase.from('chores').insert({ title: choreInput.trim(), is_completed: false });
     setChoreInput('');
-    loadAll();
+    loadAll(myProfile.id);
   }
 
   async function toggleChore(id: string, current: boolean) {
@@ -170,30 +421,102 @@ export default function FamilyHub() {
       .from('chores')
       .update({
         is_completed: !current,
-        completed_by_name: !current ? activeUser.display_name : null,
+        completed_by_name: !current ? myProfile.display_name : null,
         completed_at: !current ? new Date().toISOString() : null,
       })
       .eq('id', id);
-    loadAll();
+    loadAll(myProfile.id);
   }
 
-  // Profile Editor
-  async function updateProfile(field: string, value: string) {
-    await supabase.from('hub_member_state').update({ [field]: value }).eq('member_id', activeUser.member_id);
-    loadAll();
+  // Garage (Vehicles + Dual Alert to Owner & Mechanic/Dave)
+  async function addVehicle(e: React.FormEvent) {
+    e.preventDefault();
+    if (!carName.trim()) return;
+    const odo = parseInt(carOdometer || '0', 10);
+    const dueOdo = carDueOdometer ? parseInt(carDueOdometer, 10) : null;
+    await supabase.from('family_vehicles').insert({
+      owner_id: myProfile.id,
+      owner_name: myProfile.display_name,
+      vehicle_name: carName.trim(),
+      current_odometer: odo,
+      next_service_type: carServiceType.trim() || 'Oil Change',
+      due_odometer: dueOdo,
+      due_date: carDueDate || null,
+    });
+
+    // Check immediate service proximity (within 500 mi or 14 days)
+    const milesLeft = dueOdo ? dueOdo - odo : 9999;
+    const daysLeft = carDueDate ? (new Date(carDueDate).getTime() - Date.now()) / 86400000 : 9999;
+    if (milesLeft <= 500 || daysLeft <= 14) {
+      const mechanics = allProfiles.filter((p) => p.is_mechanic).map((p) => p.id);
+      const targets = Array.from(new Set([myProfile.id, ...mechanics]));
+      sendPush(
+        targets,
+        `Vehicle Service Due: ${carName.trim()}`,
+        `${myProfile.display_name}'s ${carName.trim()} is due for ${carServiceType} soon.`
+      );
+    }
+
+    setCarName('');
+    setCarOdometer('');
+    setCarDueOdometer('');
+    setCarDueDate('');
+    loadAll(myProfile.id);
   }
 
-  // Events, Recipes, Vehicle Logs & Ledger
+  async function updateVehicleOdometer(veh: any, newOdoStr: string) {
+    const newOdo = parseInt(newOdoStr, 10);
+    if (isNaN(newOdo)) return;
+    await supabase
+      .from('family_vehicles')
+      .update({ current_odometer: newOdo, updated_at: new Date().toISOString() })
+      .eq('id', veh.id);
+
+    if (veh.due_odometer && veh.due_odometer - newOdo <= 500) {
+      const mechanics = allProfiles.filter((p) => p.is_mechanic).map((p) => p.id);
+      const targets = Array.from(new Set([veh.owner_id, ...mechanics]));
+      sendPush(
+        targets,
+        `Service Due Soon: ${veh.vehicle_name}`,
+        `${veh.owner_name}'s ${veh.vehicle_name} hit ${newOdo.toLocaleString()} mi (${veh.next_service_type} due at ${veh.due_odometer.toLocaleString()} mi).`
+      );
+    }
+    loadAll(myProfile.id);
+  }
+
+  async function flagVehicleIssue(veh: any) {
+    const note = prompt(`What needs attention on ${veh.vehicle_name}? (e.g., Wiper blades, low tire, oil change)`);
+    if (!note) return;
+    await supabase
+      .from('family_vehicles')
+      .update({ needs_attention: true, attention_note: note, updated_at: new Date().toISOString() })
+      .eq('id', veh.id);
+    const mechanics = allProfiles.filter((p) => p.is_mechanic).map((p) => p.id);
+    const targets = Array.from(new Set([veh.owner_id, ...mechanics]));
+    sendPush(targets, `Vehicle Alert: ${veh.vehicle_name}`, `${veh.owner_name} flagged: ${note}`);
+    loadAll(myProfile.id);
+  }
+
+  async function clearVehicleIssue(veh: any) {
+    await supabase
+      .from('family_vehicles')
+      .update({ needs_attention: false, attention_note: '', updated_at: new Date().toISOString() })
+      .eq('id', veh.id);
+    sendPush([veh.owner_id], `Service Completed: ${veh.vehicle_name}`, `${myProfile.display_name} cleared the service alert.`);
+    loadAll(myProfile.id);
+  }
+
+  // Events, Recipes & Strictly Private Ledger
   async function addEvent(e: React.FormEvent) {
     e.preventDefault();
     if (!eventInput.trim()) return;
     await supabase.from('family_events').insert({
-      title: `${eventInput.trim()} (added by ${activeUser.display_name})`,
+      title: `${eventInput.trim()} (${myProfile.display_name})`,
       event_start: new Date().toISOString(),
       visible_to_extended: true,
     });
     setEventInput('');
-    loadAll();
+    loadAll(myProfile.id);
   }
 
   async function addRecipe(e: React.FormEvent) {
@@ -201,164 +524,238 @@ export default function FamilyHub() {
     if (!recipeTitle.trim()) return;
     await supabase.from('recipes').insert({
       title: recipeTitle.trim(),
-      ingredients: recipeIngredients.trim() || 'Saved family favorite',
-      instructions: 'See notes',
-      dairy_free: dairyFree,
+      ingredients: recipeIngredients.trim() || 'Family favorite',
+      instructions: 'Saved in vault',
     });
     setRecipeTitle('');
     setRecipeIngredients('');
-    loadAll();
+    loadAll(myProfile.id);
   }
 
-  async function addVehicleLog(e: React.FormEvent) {
-    e.preventDefault();
-    if (!carService.trim()) return;
-    await supabase.from('vehicle_logs').insert({
-      vehicle_name: carName,
-      service_type: carService.trim(),
-      odometer: carMiles ? parseInt(carMiles, 10) : null,
-    });
-    setCarService('');
-    setCarMiles('');
-    loadAll();
-  }
-
-  async function addLedgerItem(e: React.FormEvent) {
+  async function addLedger(e: React.FormEvent) {
     e.preventDefault();
     if (!billTitle.trim() || !billAmount) return;
-    // Note: uses notes/title prefix for member isolation in quick mode
-    await supabase.from('vehicle_logs').insert({
-      vehicle_name: `LEDGER:${activeUser.member_id}:${billType}`,
-      service_type: `${billTitle.trim()} — $${parseFloat(billAmount).toFixed(2)}`,
+    await supabase.from('private_ledger').insert({
+      owner_id: myProfile.id,
+      entry_type: billType,
+      title: billTitle.trim(),
+      amount: parseFloat(billAmount),
     });
     setBillTitle('');
     setBillAmount('');
-    loadAll();
+    loadAll(myProfile.id);
   }
 
-  const householdMembers = members.filter((m) => m.role === 'household');
+  if (loadingAuth) {
+    return <main className="min-h-screen bg-slate-950 text-slate-200 flex items-center justify-center">Loading MidgleyFam Hub...</main>;
+  }
+
+  // LOGIN / FIRST-TIME SETUP SCREEN (Locks each person to their own phone)
+  if (!session || !myProfile) {
+    return (
+      <main className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
+          <div>
+            <h1 className="text-xl font-bold">MidgleyFam Hub</h1>
+            <p className="text-xs text-slate-400">Sign in once on your phone so your profile, votes, and garage stay locked to you.</p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 bg-slate-800 p-1 rounded-xl text-xs font-semibold">
+            <button
+              onClick={() => setAuthMode('login')}
+              className={`py-2 rounded-lg ${authMode === 'login' ? 'bg-blue-600 text-white' : 'text-slate-400'}`}
+            >
+              Sign In
+            </button>
+            <button
+              onClick={() => setAuthMode('signup')}
+              className={`py-2 rounded-lg ${authMode === 'signup' ? 'bg-blue-600 text-white' : 'text-slate-400'}`}
+            >
+              First-Time Setup
+            </button>
+          </div>
+
+          <form onSubmit={handleAuth} className="space-y-3">
+            {authMode === 'signup' && (
+              <>
+                <input
+                  required
+                  value={signupName}
+                  onChange={(e) => setSignupName(e.target.value)}
+                  placeholder="Your First Name (e.g., Dave, Emily, Peyton)"
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm"
+                />
+                <select
+                  value={signupRole}
+                  onChange={(e) => setSignupRole(e.target.value as any)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm"
+                >
+                  <option value="household">Household Member (Full Access)</option>
+                  <option value="extended">Extended Family (Events &amp; Dinners)</option>
+                </select>
+                <label className="flex items-center gap-2 text-xs text-slate-300">
+                  <input type="checkbox" checked={isMechanic} onChange={(e) => setIsMechanic(e.target.checked)} />
+                  <span>Receive all family vehicle maintenance alerts (Dave / Admin)</span>
+                </label>
+              </>
+            )}
+            <input
+              required
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="Email address"
+              className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm"
+            />
+            <input
+              required
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Password (min 6 characters)"
+              className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm"
+            />
+            {authError && <p className="text-xs text-rose-400">{authError}</p>}
+            <button className="w-full bg-blue-600 py-2.5 rounded-xl text-sm font-bold">
+              {authMode === 'login' ? 'Sign In' : 'Create My Account'}
+            </button>
+          </form>
+        </div>
+      </main>
+    );
+  }
+
+  const householdMembers = allProfiles.filter((m) => m.role === 'household');
   const inCount = householdMembers.filter((m) => m.dinner_status === 'in').length;
   const lateCount = householdMembers.filter((m) => m.dinner_status === 'late').length;
 
-  // Sort dinners by net vote score
   const sortedDinners = [...dinners]
     .map((d) => {
       const itemVotes = votes.filter((v) => v.option_id === d.id);
       const score = itemVotes.reduce((sum, v) => sum + v.vote, 0);
-      const myVote = itemVotes.find((v) => v.member_id === activeUser.member_id)?.vote || 0;
+      const myVote = itemVotes.find((v) => v.user_id === myProfile.id)?.vote || 0;
       return { ...d, score, myVote };
     })
     .sort((a, b) => (b.is_locked ? 1 : 0) - (a.is_locked ? 1 : 0) || b.score - a.score);
 
-  // Chore analytics
-  const completedChores = chores.filter((c) => c.is_completed && c.completed_by_name);
-  const choreCounts = householdMembers.map((m) => ({
-    ...m,
-    count: completedChores.filter((c) => c.completed_by_name === m.display_name).length,
-  }));
+  const incomingSwaps = swaps.filter((s) => s.target_user_id === myProfile.id);
 
-  const realVehicleLogs = vehicles.filter((v) => !v.vehicle_name?.startsWith('LEDGER:'));
-  const myPrivateLedger = vehicles.filter((v) => v.vehicle_name?.startsWith(`LEDGER:${activeUser.member_id}:`));
+  // Build 7-day week view starting today
+  const weekDays = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date();
+    d.setDate(d.getDate() + i);
+    return d;
+  });
+
+  const visibleVehicles = myProfile.is_mechanic
+    ? vehicles
+    : vehicles.filter((v) => v.owner_id === myProfile.id);
 
   return (
     <main className="min-h-screen bg-slate-950 text-slate-100 pb-24">
-      {/* TOP BAR & MEMBER SWITCHER */}
+      {/* LOCKED PERSONAL HEADER */}
       <header className="bg-slate-900 border-b border-slate-800 p-4 sticky top-0 z-20">
-        <div className="max-w-2xl mx-auto">
-          <div className="flex items-center justify-between mb-3">
-            <div>
-              <h1 className="text-lg font-bold tracking-tight">MidgleyFam Hub</h1>
-              <p className="text-xs text-slate-400">{activeUser.tagline || 'Household & Extended Family Sync'}</p>
-            </div>
+        <div className="max-w-2xl mx-auto flex items-center justify-between gap-2">
+          <div>
+            <h1 className="text-lg font-bold tracking-tight">MidgleyFam Hub</h1>
+            <p className="text-xs text-slate-400">{myProfile.tagline || `Signed in as ${myProfile.display_name}`}</p>
+          </div>
+          <div className="flex items-center gap-2">
+            {!pushEnabled && (
+              <button
+                onClick={enablePushNotifications}
+                className="px-2.5 py-1.5 rounded-full text-[11px] font-semibold bg-amber-600 text-white"
+              >
+                🔔 Enable Alerts
+              </button>
+            )}
             <button
               onClick={() => setEditingProfile(!editingProfile)}
-              className="px-3 py-1.5 rounded-full text-xs font-semibold text-white flex items-center gap-1.5 shadow"
-              style={{ backgroundColor: activeUser.color_hex }}
+              className="px-3 py-1.5 rounded-full text-xs font-semibold text-white flex items-center gap-1.5"
+              style={{ backgroundColor: myProfile.color_hex }}
             >
-              <span>{activeUser.emoji}</span>
-              <span>{activeUser.display_name}</span>
-              <span className="opacity-80">✎</span>
+              <span>{myProfile.emoji}</span>
+              <span>{myProfile.display_name}</span>
+              <span>✎</span>
             </button>
           </div>
+        </div>
 
-          <div className="flex gap-2 overflow-x-auto pb-1">
-            {members.map((m) => (
-              <button
-                key={m.member_id}
-                onClick={() => setActiveId(m.member_id)}
-                className={`px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap border transition ${
-                  activeId === m.member_id
-                    ? 'border-white text-white'
-                    : 'border-slate-700 text-slate-300 bg-slate-800/60'
-                }`}
-                style={activeId === m.member_id ? { backgroundColor: m.color_hex } : {}}
-              >
-                {m.emoji} {m.display_name}
-              </button>
-            ))}
-          </div>
-
-          {/* INLINE PROFILE CUSTOMIZER */}
-          {editingProfile && (
-            <div className="mt-3 p-3 bg-slate-800 rounded-xl border border-slate-700 space-y-2 text-xs">
-              <div className="flex justify-between items-center">
-                <span className="font-bold">Customize {activeUser.display_name}&apos;s Profile</span>
+        {editingProfile && (
+          <div className="max-w-2xl mx-auto mt-3 p-3 bg-slate-800 rounded-xl border border-slate-700 space-y-2 text-xs">
+            <div className="flex justify-between items-center">
+              <span className="font-bold">My Profile Settings</span>
+              <div className="flex gap-3">
+                <button onClick={() => supabase.auth.signOut()} className="text-rose-400">Sign Out</button>
                 <button onClick={() => setEditingProfile(false)} className="text-slate-400">Close</button>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  defaultValue={activeUser.display_name}
-                  onBlur={(e) => updateProfile('display_name', e.target.value)}
-                  placeholder="Display Name"
-                  className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5"
-                />
-                <input
-                  defaultValue={activeUser.tagline || ''}
-                  onBlur={(e) => updateProfile('tagline', e.target.value)}
-                  placeholder="Status tagline..."
-                  className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5"
-                />
-              </div>
-              <div className="flex items-center gap-2 flex-wrap pt-1">
-                <span>Avatar:</span>
-                {['⚡', '☕', '✨', '🏀', '🎮', '🎸', '🚗', '🐶', '🍕', '🏡'].map((em) => (
-                  <button
-                    key={em}
-                    onClick={() => updateProfile('emoji', em)}
-                    className="px-2 py-1 bg-slate-900 rounded hover:bg-slate-700"
-                  >
-                    {em}
-                  </button>
-                ))}
-                <span className="ml-2">Color:</span>
-                {['#2563eb', '#9333ea', '#ec4899', '#10b981', '#f59e0b', '#ef4444', '#0ea5e9'].map((hex) => (
-                  <button
-                    key={hex}
-                    onClick={() => updateProfile('color_hex', hex)}
-                    className="w-5 h-5 rounded-full border border-white/40"
-                    style={{ backgroundColor: hex }}
-                  />
-                ))}
-              </div>
             </div>
-          )}
-        </div>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                defaultValue={myProfile.display_name}
+                onBlur={async (e) => {
+                  await supabase.from('app_profiles').update({ display_name: e.target.value }).eq('id', myProfile.id);
+                  loadAll(myProfile.id);
+                }}
+                placeholder="Display Name"
+                className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5"
+              />
+              <input
+                defaultValue={myProfile.tagline || ''}
+                onBlur={async (e) => {
+                  await supabase.from('app_profiles').update({ tagline: e.target.value }).eq('id', myProfile.id);
+                  loadAll(myProfile.id);
+                }}
+                placeholder="Tagline..."
+                className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5"
+              />
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span>Icon:</span>
+              {['⚡', '☕', '✨', '🏀', '🎮', '🎸', '🚗', '🐶', '🍕', '🏡'].map((em) => (
+                <button
+                  key={em}
+                  onClick={async () => {
+                    await supabase.from('app_profiles').update({ emoji: em }).eq('id', myProfile.id);
+                    loadAll(myProfile.id);
+                  }}
+                  className="px-2 py-1 bg-slate-900 rounded"
+                >
+                  {em}
+                </button>
+              ))}
+              <span>Color:</span>
+              {['#2563eb', '#9333ea', '#ec4899', '#10b981', '#f59e0b', '#ef4444', '#0ea5e9'].map((hex) => (
+                <button
+                  key={hex}
+                  onClick={async () => {
+                    await supabase.from('app_profiles').update({ color_hex: hex }).eq('id', myProfile.id);
+                    loadAll(myProfile.id);
+                  }}
+                  className="w-5 h-5 rounded-full border border-white/40"
+                  style={{ backgroundColor: hex }}
+                />
+              ))}
+            </div>
+          </div>
+        )}
       </header>
 
       <div className="max-w-2xl mx-auto p-4 space-y-5">
         {/* NAVIGATION TABS */}
-        <nav className="grid grid-cols-5 gap-1.5 bg-slate-900 p-1.5 rounded-xl border border-slate-800">
+        <nav className="grid grid-cols-6 gap-1 bg-slate-900 p-1.5 rounded-xl border border-slate-800">
           {[
             { id: 'tonight', label: 'Tonight' },
-            { id: 'bath_laundry', label: 'Bath/Wash' },
+            { id: 'schedule', label: 'Week' },
             { id: 'groceries', label: 'Grocery' },
             { id: 'chores', label: 'Chores' },
-            { id: 'more', label: 'Family+' },
+            { id: 'garage', label: 'Garage' },
+            { id: 'more', label: 'More' },
           ].map((t) => (
             <button
               key={t.id}
               onClick={() => setTab(t.id as any)}
-              className={`py-2 rounded-lg text-xs font-semibold ${
+              className={`py-2 rounded-lg text-[11px] font-semibold ${
                 tab === t.id ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
               }`}
             >
@@ -367,11 +764,10 @@ export default function FamilyHub() {
           ))}
         </nav>
 
-        {/* TAB 1: TONIGHT (EXCEPTION DINNER + VOTING POLL) */}
+        {/* TAB 1: TONIGHT (AUTO-RESETTING POLL + OWNER-ONLY DELETE) */}
         {tab === 'tonight' && (
           <div className="space-y-4">
-            {/* EXCEPTION-ONLY DINNER STATUS */}
-            {activeUser.role === 'household' && (
+            {myProfile.role === 'household' && (
               <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
                 <div className="flex justify-between items-center mb-2">
                   <h2 className="font-bold text-base">Dinner Headcount Tonight</h2>
@@ -379,14 +775,11 @@ export default function FamilyHub() {
                     {inCount} In · {lateCount} Late
                   </span>
                 </div>
-                <p className="text-xs text-slate-400 mb-3">
-                  Everyone is assumed <strong>In</strong>. Only tap below if you&apos;ll be late or out!
-                </p>
-
+                <p className="text-xs text-slate-400 mb-3">Assumed <strong>In</strong> unless you mark Late or Out.</p>
                 <div className="flex flex-wrap gap-2 mb-3">
                   {householdMembers.map((m) => (
                     <span
-                      key={m.member_id}
+                      key={m.id}
                       className={`px-2.5 py-1 rounded-lg text-xs font-medium border ${
                         m.dinner_status === 'in'
                           ? 'bg-emerald-950/60 border-emerald-700 text-emerald-300'
@@ -400,99 +793,60 @@ export default function FamilyHub() {
                     </span>
                   ))}
                 </div>
-
-                <div className="flex gap-2 mb-2">
-                  <input
-                    value={dinnerNote}
-                    onChange={(e) => setDinnerNote(e.target.value)}
-                    placeholder="Optional note (e.g., Home at 7:15, working late)..."
-                    className="flex-1 bg-slate-800 border border-slate-700 rounded-xl px-3 py-1.5 text-xs"
-                  />
-                </div>
+                <input
+                  value={dinnerNote}
+                  onChange={(e) => setDinnerNote(e.target.value)}
+                  placeholder="Optional note (e.g., Home at 7:15)..."
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-1.5 text-xs mb-2"
+                />
                 <div className="grid grid-cols-3 gap-2">
-                  <button
-                    onClick={() => setDinnerStatus('in')}
-                    className="py-2 rounded-xl text-xs font-semibold bg-emerald-700/40 border border-emerald-600 text-emerald-200"
-                  >
-                    ✓ I&apos;m In
-                  </button>
-                  <button
-                    onClick={() => setDinnerStatus('late')}
-                    className="py-2 rounded-xl text-xs font-semibold bg-amber-700/40 border border-amber-600 text-amber-200"
-                  >
-                    ⏰ Late / Plate It
-                  </button>
-                  <button
-                    onClick={() => setDinnerStatus('out')}
-                    className="py-2 rounded-xl text-xs font-semibold bg-rose-700/40 border border-rose-600 text-rose-200"
-                  >
-                    ✕ Out Tonight
-                  </button>
+                  <button onClick={() => setDinnerStatus('in')} className="py-2 rounded-xl text-xs font-semibold bg-emerald-700/40 border border-emerald-600 text-emerald-200">✓ I&apos;m In</button>
+                  <button onClick={() => setDinnerStatus('late')} className="py-2 rounded-xl text-xs font-semibold bg-amber-700/40 border border-amber-600 text-amber-200">⏰ Late</button>
+                  <button onClick={() => setDinnerStatus('out')} className="py-2 rounded-xl text-xs font-semibold bg-rose-700/40 border border-rose-600 text-rose-200">✕ Out</button>
                 </div>
               </section>
             )}
 
-            {/* DINNER VOTING POLL */}
             <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-              <h2 className="font-bold text-base mb-1">Tonight&apos;s Dinner Poll</h2>
-              <p className="text-xs text-slate-400 mb-3">Vote 👍 or 👎 as {activeUser.display_name}</p>
+              <div className="flex justify-between items-center mb-1">
+                <h2 className="font-bold text-base">Tonight&apos;s Dinner Poll</h2>
+                <span className="text-[11px] text-slate-400">Resets automatically at midnight</span>
+              </div>
+              <p className="text-xs text-slate-400 mb-3">Suggest a meal or vote 👍 / 👎</p>
 
-              <form onSubmit={addDinner} className="space-y-2 mb-4">
-                <div className="flex gap-2">
-                  <input
-                    value={dinnerInput}
-                    onChange={(e) => setDinnerInput(e.target.value)}
-                    placeholder="Suggest a meal..."
-                    className="flex-1 bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm"
-                  />
-                  <button className="bg-blue-600 px-4 py-2 rounded-xl text-sm font-semibold">Add</button>
-                </div>
-                <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={dairyFree}
-                    onChange={(e) => setDairyFree(e.target.checked)}
-                  />
-                  <span>Dairy-Free / No-Cheese Friendly</span>
-                </label>
+              <form onSubmit={addDinner} className="flex gap-2 mb-4">
+                <input
+                  value={dinnerInput}
+                  onChange={(e) => setDinnerInput(e.target.value)}
+                  placeholder="Suggest a meal..."
+                  className="flex-1 bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm"
+                />
+                <button className="bg-blue-600 px-4 py-2 rounded-xl text-sm font-semibold">Add</button>
               </form>
 
               <div className="space-y-2">
-                {sortedDinners.map((d, idx) => (
+                {sortedDinners.length === 0 && <p className="text-xs text-slate-500">No suggestions yet today.</p>}
+                {sortedDinners.map((d) => (
                   <div
                     key={d.id}
                     className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
-                      d.is_locked
-                        ? 'bg-emerald-950/40 border-emerald-500'
-                        : idx === 0 && d.score > 0
-                        ? 'bg-blue-950/30 border-blue-700'
-                        : 'bg-slate-800/70 border-slate-700'
+                      d.is_locked ? 'bg-emerald-950/40 border-emerald-500' : 'bg-slate-800/70 border-slate-700'
                     }`}
                   >
                     <div>
-                      <div className="text-sm font-medium flex items-center gap-2 flex-wrap">
+                      <div className="text-sm font-medium flex items-center gap-2">
                         <span>{d.title}</span>
-                        {d.is_locked && (
-                          <span className="text-[10px] bg-emerald-600 text-white px-2 py-0.5 rounded-full">
-                            LOCKED IN
-                          </span>
-                        )}
-                        {d.dairy_free && (
-                          <span className="text-[10px] bg-sky-800 text-sky-200 px-2 py-0.5 rounded-full">
-                            Dairy-Free
-                          </span>
-                        )}
+                        {d.is_locked && <span className="text-[10px] bg-emerald-600 text-white px-2 py-0.5 rounded-full">LOCKED IN</span>}
                       </div>
-                      <p className="text-xs text-slate-400 mt-0.5">Score: {d.score > 0 ? `+${d.score}` : d.score}</p>
+                      <p className="text-xs text-slate-400">
+                        by {d.owner_name} · Score: {d.score > 0 ? `+${d.score}` : d.score}
+                      </p>
                     </div>
-
                     <div className="flex items-center gap-1.5">
                       <button
                         onClick={() => castVote(d.id, 1)}
                         className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border ${
-                          d.myVote === 1
-                            ? 'bg-emerald-600 border-emerald-400 text-white'
-                            : 'bg-slate-900 border-slate-700 text-slate-300'
+                          d.myVote === 1 ? 'bg-emerald-600 border-emerald-400' : 'bg-slate-900 border-slate-700'
                         }`}
                       >
                         👍
@@ -500,20 +854,26 @@ export default function FamilyHub() {
                       <button
                         onClick={() => castVote(d.id, -1)}
                         className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border ${
-                          d.myVote === -1
-                            ? 'bg-rose-600 border-rose-400 text-white'
-                            : 'bg-slate-900 border-slate-700 text-slate-300'
+                          d.myVote === -1 ? 'bg-rose-600 border-rose-400' : 'bg-slate-900 border-slate-700'
                         }`}
                       >
                         👎
                       </button>
                       <button
-                        onClick={() => toggleLockDinner(d.id, d.is_locked)}
-                        className="px-2 py-1.5 rounded-lg text-[11px] bg-slate-900 border border-slate-700 text-slate-300"
-                        title="Lock in tonight's dinner"
+                        onClick={() => toggleLockDinner(d)}
+                        className="px-2 py-1.5 rounded-lg text-[11px] bg-slate-900 border border-slate-700"
                       >
                         {d.is_locked ? 'Unlock' : 'Lock'}
                       </button>
+                      {d.owner_id === myProfile.id && (
+                        <button
+                          onClick={() => deleteDinner(d.id)}
+                          className="px-2 py-1.5 rounded-lg text-xs bg-rose-950 border border-rose-700 text-rose-300"
+                          title="Delete my suggestion"
+                        >
+                          ✕
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -522,164 +882,384 @@ export default function FamilyHub() {
           </div>
         )}
 
-        {/* TAB 2: BATHROOMS & LAUNDRY TIMERS */}
-        {tab === 'bath_laundry' && (
-          <section className="space-y-4">
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
-              <h2 className="font-bold text-base">Showers &amp; Laundry Live Claim</h2>
-              <p className="text-xs text-slate-400">
-                Primary Bath (Dave &amp; Emily) · Kids&apos; Bath (Cameron, Ethan &amp; Peyton) · Shared Laundry
-              </p>
+        {/* TAB 2: 7-DAY WEEK VIEW, SHIFTS, BATH/LAUNDRY BOOKING & CLASH SWAPS */}
+        {tab === 'schedule' && (
+          <div className="space-y-4">
+            {/* INCOMING SWAP REQUESTS */}
+            {incomingSwaps.length > 0 && (
+              <section className="bg-amber-950/50 border border-amber-500 rounded-2xl p-4 space-y-2">
+                <h2 className="font-bold text-sm text-amber-200">⚠️ Shower / Laundry Swap Requests</h2>
+                {incomingSwaps.map((sw) => (
+                  <div key={sw.id} className="bg-slate-900/90 p-3 rounded-xl text-xs space-y-2">
+                    <p>
+                      <strong>{sw.requester_name}</strong> wants your slot starting at{' '}
+                      <strong>{new Date(sw.proposed_start).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</strong>
+                      {sw.note ? ` — "${sw.note}"` : ''}
+                    </p>
+                    <div className="flex gap-2">
+                      <button onClick={() => respondSwap(sw, true)} className="bg-emerald-600 px-3 py-1.5 rounded-lg font-bold">
+                        Accept Swap
+                      </button>
+                      <button onClick={() => respondSwap(sw, false)} className="bg-slate-700 px-3 py-1.5 rounded-lg">
+                        Decline
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </section>
+            )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <button
-                  onClick={() => startTimer('primary_bath', 20, 'Primary Shower')}
-                  className="p-3 rounded-xl bg-blue-950/50 border border-blue-700 text-left text-xs"
-                >
-                  <div className="font-bold text-blue-300">🚿 Primary Bath</div>
-                  <div className="text-slate-400">Claim 20m shower</div>
-                </button>
-                <button
-                  onClick={() => startTimer('kids_bath', 20, "Kids' Shower")}
-                  className="p-3 rounded-xl bg-pink-950/50 border border-pink-700 text-left text-xs"
-                >
-                  <div className="font-bold text-pink-300">🚿 Kids&apos; Bath</div>
-                  <div className="text-slate-400">Claim 20m shower</div>
-                </button>
-                <button
-                  onClick={() => startTimer('laundry', 45, 'Washer / Dryer')}
-                  className="p-3 rounded-xl bg-amber-950/50 border border-amber-700 text-left text-xs"
-                >
-                  <div className="font-bold text-amber-300">🧺 Laundry</div>
-                  <div className="text-slate-400">Start 45m load</div>
-                </button>
-              </div>
+            {/* ADVANCE SHOWER & LAUNDRY SCHEDULER */}
+            <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+              <h2 className="font-bold text-base">Book Shower or Laundry</h2>
+              <form onSubmit={(e) => bookSlot(e)} className="space-y-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={slotType}
+                    onChange={(e) => setSlotType(e.target.value as any)}
+                    className="bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs"
+                  >
+                    <option value="primary_bath">🚿 Primary Bath (Dave &amp; Emily)</option>
+                    <option value="kids_bath">🚿 Kids&apos; Bath (Cameron, Ethan, Peyton)</option>
+                    <option value="laundry">🧺 Laundry Washer/Dryer</option>
+                  </select>
+                  <select
+                    value={slotMins}
+                    onChange={(e) => setSlotMins(Number(e.target.value))}
+                    className="bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs"
+                  >
+                    <option value={15}>15 mins</option>
+                    <option value={20}>20 mins</option>
+                    <option value={30}>30 mins</option>
+                    <option value={45}>45 mins (Wash/Dry)</option>
+                    <option value={60}>60 mins</option>
+                  </select>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <input
+                    type="date"
+                    value={slotDate}
+                    onChange={(e) => setSlotDate(e.target.value)}
+                    className="bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs"
+                  />
+                  <input
+                    type="time"
+                    value={slotTime}
+                    onChange={(e) => setSlotTime(e.target.value)}
+                    className="bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs"
+                  />
+                  <button className="bg-blue-600 rounded-xl text-xs font-bold">Reserve</button>
+                </div>
+              </form>
 
-              <div className="space-y-2 pt-2">
-                <h3 className="text-xs font-semibold text-slate-400 uppercase">Recent &amp; Active Slots</h3>
-                {slots.slice(0, 6).map((s) => {
-                  const active = new Date(s.end_time) > new Date();
-                  return (
-                    <div
-                      key={s.id}
-                      className={`p-3 rounded-xl text-xs flex justify-between items-center border ${
-                        active ? 'bg-emerald-950/40 border-emerald-600' : 'bg-slate-800/50 border-slate-800 text-slate-400'
-                      }`}
+              {/* CLASH RESOLUTION PANEL */}
+              {clashInfo && (
+                <div className="p-3 bg-rose-950/60 border border-rose-500 rounded-xl text-xs space-y-2">
+                  <p className="font-bold text-rose-200">
+                    Time Clash: {clashInfo.conflictSlot.label} is already booked then.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      onClick={() => bookSlot(undefined, clashInfo.altBefore)}
+                      className="bg-emerald-700 px-3 py-1.5 rounded-lg font-semibold"
                     >
-                      <span>{s.label}</span>
-                      <span>
-                        {active
-                          ? `Until ${new Date(s.end_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
-                          : 'Done'}
-                      </span>
+                      Book {clashInfo.altBefore.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} Instead
+                    </button>
+                    <button
+                      onClick={() => bookSlot(undefined, clashInfo.altAfter)}
+                      className="bg-emerald-700 px-3 py-1.5 rounded-lg font-semibold"
+                    >
+                      Book {clashInfo.altAfter.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} Instead
+                    </button>
+                  </div>
+                  <div className="flex gap-2 pt-1">
+                    <input
+                      value={swapNote}
+                      onChange={(e) => setSwapNote(e.target.value)}
+                      placeholder={`Ask ${clashInfo.conflictSlot.owner_name} to swap (reason)...`}
+                      className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5"
+                    />
+                    <button onClick={sendSwapRequest} className="bg-amber-600 px-3 py-1.5 rounded-lg font-bold">
+                      Request Swap
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* WORK & SCHOOL SHIFTS */}
+            <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+              <h2 className="font-bold text-base">Add Work / School Shift</h2>
+              <form onSubmit={addShift} className="space-y-2">
+                <input
+                  value={shiftTitle}
+                  onChange={(e) => setShiftTitle(e.target.value)}
+                  placeholder="Shift / Class (e.g., Work 7-4, Closing Shift, Practice)"
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+                <div className="grid grid-cols-3 gap-2">
+                  <input type="date" value={shiftDate} onChange={(e) => setShiftDate(e.target.value)} className="bg-slate-800 border border-slate-700 rounded-xl px-2 py-2 text-xs" />
+                  <input type="time" value={shiftStart} onChange={(e) => setShiftStart(e.target.value)} className="bg-slate-800 border border-slate-700 rounded-xl px-2 py-2 text-xs" />
+                  <input type="time" value={shiftEnd} onChange={(e) => setShiftEnd(e.target.value)} className="bg-slate-800 border border-slate-700 rounded-xl px-2 py-2 text-xs" />
+                </div>
+                <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
+                  <label className="flex items-center gap-2">
+                    <input type="checkbox" checked={autoShowerBeforeShift} onChange={(e) => setAutoShowerBeforeShift(e.target.checked)} />
+                    <span>Auto-book 20m shower before shift in</span>
+                  </label>
+                  <select
+                    value={autoBathRoom}
+                    onChange={(e) => setAutoBathRoom(e.target.value as any)}
+                    className="bg-slate-800 border border-slate-700 rounded-lg px-2 py-1"
+                  >
+                    <option value="primary_bath">Primary Bath</option>
+                    <option value="kids_bath">Kids&apos; Bath</option>
+                  </select>
+                </div>
+                <button className="w-full bg-indigo-600 py-2 rounded-xl text-xs font-bold">Add to Weekly Schedule</button>
+              </form>
+            </section>
+
+            {/* 7-DAY VISUAL SCHEDULE GRID */}
+            <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+              <h2 className="font-bold text-base">7-Day Household Schedule</h2>
+              <div className="space-y-3">
+                {weekDays.map((day) => {
+                  const dayStr = day.toDateString();
+                  const dayShifts = shifts.filter((s) => new Date(s.start_time).toDateString() === dayStr);
+                  const daySlots = slots.filter((s) => new Date(s.start_time).toDateString() === dayStr);
+                  return (
+                    <div key={dayStr} className="bg-slate-800/50 border border-slate-800 rounded-xl p-3">
+                      <div className="text-xs font-bold text-slate-300 mb-2">
+                        {day.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}
+                      </div>
+                      {dayShifts.length === 0 && daySlots.length === 0 && (
+                        <p className="text-[11px] text-slate-500">Open day — no shifts or showers booked</p>
+                      )}
+                      <div className="space-y-1.5">
+                        {dayShifts.map((sh) => (
+                          <div key={sh.id} className="flex justify-between items-center text-xs bg-slate-900 px-2.5 py-1.5 rounded-lg border-l-4" style={{ borderColor: sh.color_hex }}>
+                            <span>
+                              <strong>{sh.owner_name}:</strong> {sh.title} (
+                              {new Date(sh.start_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}–
+                              {new Date(sh.end_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})
+                            </span>
+                            {sh.owner_id === myProfile.id && (
+                              <button onClick={() => deleteShift(sh.id)} className="text-rose-400 ml-2">✕</button>
+                            )}
+                          </div>
+                        ))}
+                        {daySlots.map((sl) => (
+                          <div key={sl.id} className="flex justify-between items-center text-xs bg-slate-900/80 px-2.5 py-1.5 rounded-lg">
+                            <span>
+                              {sl.label} @ {new Date(sl.start_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              {sl.resource_type === 'laundry' && (
+                                <button onClick={() => nudgeLaundry(sl)} className="text-[10px] bg-amber-700 px-2 py-0.5 rounded">
+                                  🔔 Nudge
+                                </button>
+                              )}
+                              {sl.owner_id === myProfile.id && (
+                                <button onClick={() => deleteSlot(sl.id)} className="text-rose-400">✕</button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   );
                 })}
               </div>
-            </div>
-          </section>
+            </section>
+          </div>
         )}
 
-        {/* TAB 3: COLOR-CODED GROCERY WISH LIST */}
+        {/* TAB 3: GROCERIES */}
         {tab === 'groceries' && (
           <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-            <h2 className="font-bold text-base mb-1">Color-Coded Grocery Wish List</h2>
-            <p className="text-xs text-slate-400 mb-3">Check off items once ordered to clear them</p>
+            <h2 className="font-bold text-base mb-3">Color-Coded Grocery Wish List</h2>
             <form onSubmit={addGrocery} className="flex gap-2 mb-4">
               <input
                 value={groceryInput}
                 onChange={(e) => setGroceryInput(e.target.value)}
-                placeholder={`Add item as ${activeUser.display_name}...`}
+                placeholder="Add item to grocery order..."
                 className="flex-1 bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm"
               />
               <button className="bg-emerald-600 px-4 py-2 rounded-xl text-sm font-semibold">Add</button>
             </form>
             <div className="space-y-2">
-              {groceries.filter((g) => !g.is_ordered).map((g) => {
-                const author = members.find((m) => m.member_id === g.member_id) || activeUser;
-                return (
-                  <label
-                    key={g.id}
-                    onClick={() => toggleGrocery(g.id, g.is_ordered)}
-                    className="flex items-center justify-between bg-slate-800/70 p-3 rounded-xl text-sm cursor-pointer border border-slate-800"
-                  >
-                    <div className="flex items-center gap-3">
-                      <input type="checkbox" checked={g.is_ordered} readOnly className="w-4 h-4" />
-                      <span>{g.item_name}</span>
-                    </div>
-                    <span
-                      className="text-[11px] px-2 py-0.5 rounded-full text-white font-semibold"
-                      style={{ backgroundColor: author.color_hex }}
-                    >
-                      {author.display_name}
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
-          </section>
-        )}
-
-        {/* TAB 4: CHORES & ANALYTICS */}
-        {tab === 'chores' && (
-          <section className="space-y-4">
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-              <h2 className="font-bold text-base mb-2">Chore Leaderboard</h2>
-              <div className="grid grid-cols-5 gap-2">
-                {choreCounts.map((m) => (
-                  <div key={m.member_id} className="bg-slate-800/80 p-2 rounded-xl text-center">
-                    <div className="text-base">{m.emoji}</div>
-                    <div className="text-[11px] font-semibold truncate">{m.display_name}</div>
-                    <div className="text-sm font-bold text-emerald-400">{m.count}</div>
+              {groceries.filter((g) => !g.is_ordered).map((g) => (
+                <label
+                  key={g.id}
+                  onClick={() => toggleGrocery(g.id, g.is_ordered)}
+                  className="flex items-center justify-between bg-slate-800/70 p-3 rounded-xl text-sm cursor-pointer"
+                >
+                  <div className="flex items-center gap-3">
+                    <input type="checkbox" checked={g.is_ordered} readOnly className="w-4 h-4" />
+                    <span>{g.item_name}</span>
                   </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-              <h2 className="font-bold text-base mb-3">Chore Checklist</h2>
-              <form onSubmit={addChore} className="flex gap-2 mb-4">
-                <input
-                  value={choreInput}
-                  onChange={(e) => setChoreInput(e.target.value)}
-                  placeholder="Add a household chore..."
-                  className="flex-1 bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm"
-                />
-                <button className="bg-purple-600 px-4 py-2 rounded-xl text-sm font-semibold">Add</button>
-              </form>
-              <div className="space-y-2">
-                {chores.map((c) => (
-                  <label
-                    key={c.id}
-                    onClick={() => toggleChore(c.id, c.is_completed)}
-                    className="flex items-center justify-between bg-slate-800/70 p-3 rounded-xl text-sm cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3">
-                      <input type="checkbox" checked={c.is_completed} readOnly className="w-4 h-4" />
-                      <span className={c.is_completed ? 'line-through text-slate-500' : ''}>{c.title}</span>
-                    </div>
-                    {c.completed_by_name && (
-                      <span className="text-xs text-emerald-400">✓ {c.completed_by_name}</span>
-                    )}
-                  </label>
-                ))}
-              </div>
+                  <span className="text-[11px] px-2 py-0.5 rounded-full text-white font-semibold" style={{ backgroundColor: g.color_hex }}>
+                    {g.owner_name}
+                  </span>
+                </label>
+              ))}
             </div>
           </section>
         )}
 
-        {/* TAB 5: EXTENDED FAMILY EVENTS, RECIPES, VEHICLES & PRIVATE LEDGER */}
+        {/* TAB 4: CHORES */}
+        {tab === 'chores' && (
+          <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4">
+            <h2 className="font-bold text-base">Household Chores</h2>
+            <form onSubmit={addChore} className="flex gap-2">
+              <input
+                value={choreInput}
+                onChange={(e) => setChoreInput(e.target.value)}
+                placeholder="Add a chore..."
+                className="flex-1 bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm"
+              />
+              <button className="bg-purple-600 px-4 py-2 rounded-xl text-sm font-semibold">Add</button>
+            </form>
+            <div className="space-y-2">
+              {chores.map((c) => (
+                <label
+                  key={c.id}
+                  onClick={() => toggleChore(c.id, c.is_completed)}
+                  className="flex items-center justify-between bg-slate-800/70 p-3 rounded-xl text-sm cursor-pointer"
+                >
+                  <div className="flex items-center gap-3">
+                    <input type="checkbox" checked={c.is_completed} readOnly className="w-4 h-4" />
+                    <span className={c.is_completed ? 'line-through text-slate-500' : ''}>{c.title}</span>
+                  </div>
+                  {c.completed_by_name && <span className="text-xs text-emerald-400">✓ {c.completed_by_name}</span>}
+                </label>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* TAB 5: MY GARAGE (PER-DRIVER VEHICLES + DUAL ALERTS TO OWNER & DAVE) */}
+        {tab === 'garage' && (
+          <div className="space-y-4">
+            <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+              <h2 className="font-bold text-base">Add My Vehicle</h2>
+              <p className="text-xs text-slate-400">
+                Service reminders and flagged issues alert both the driver and Dave automatically.
+              </p>
+              <form onSubmit={addVehicle} className="space-y-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    required
+                    value={carName}
+                    onChange={(e) => setCarName(e.target.value)}
+                    placeholder="Vehicle (e.g., 2021 GMC Acadia)"
+                    className="bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs"
+                  />
+                  <input
+                    type="number"
+                    value={carOdometer}
+                    onChange={(e) => setCarOdometer(e.target.value)}
+                    placeholder="Current Miles"
+                    className="bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs"
+                  />
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <input
+                    value={carServiceType}
+                    onChange={(e) => setCarServiceType(e.target.value)}
+                    placeholder="Next Service"
+                    className="bg-slate-800 border border-slate-700 rounded-xl px-2 py-2 text-xs"
+                  />
+                  <input
+                    type="number"
+                    value={carDueOdometer}
+                    onChange={(e) => setCarDueOdometer(e.target.value)}
+                    placeholder="Due at Miles"
+                    className="bg-slate-800 border border-slate-700 rounded-xl px-2 py-2 text-xs"
+                  />
+                  <input
+                    type="date"
+                    value={carDueDate}
+                    onChange={(e) => setCarDueDate(e.target.value)}
+                    className="bg-slate-800 border border-slate-700 rounded-xl px-2 py-2 text-xs"
+                  />
+                </div>
+                <button className="w-full bg-blue-600 py-2 rounded-xl text-xs font-bold">Save Vehicle</button>
+              </form>
+            </section>
+
+            <section className="space-y-3">
+              <h2 className="font-bold text-sm text-slate-300">
+                {myProfile.is_mechanic ? 'All Family Vehicles (Mechanic View)' : 'My Vehicles'}
+              </h2>
+              {visibleVehicles.map((v) => (
+                <div
+                  key={v.id}
+                  className={`bg-slate-900 border rounded-2xl p-4 space-y-2 ${
+                    v.needs_attention ? 'border-amber-500' : 'border-slate-800'
+                  }`}
+                >
+                  <div className="flex justify-between items-start">
+                    <div>
+                      <h3 className="font-bold text-sm">{v.vehicle_name}</h3>
+                      <p className="text-xs text-slate-400">Driver: {v.owner_name}</p>
+                    </div>
+                    <span className="text-xs bg-slate-800 px-2.5 py-1 rounded-full">
+                      {Number(v.current_odometer || 0).toLocaleString()} mi
+                    </span>
+                  </div>
+
+                  <p className="text-xs text-slate-300">
+                    Next: <strong>{v.next_service_type}</strong>
+                    {v.due_odometer ? ` @ ${Number(v.due_odometer).toLocaleString()} mi` : ''}
+                    {v.due_date ? ` or by ${v.due_date}` : ''}
+                  </p>
+
+                  {v.needs_attention && (
+                    <div className="bg-amber-950/60 border border-amber-600 rounded-xl p-2 text-xs text-amber-200 flex justify-between items-center">
+                      <span>⚠️ {v.attention_note}</span>
+                      {myProfile.is_mechanic && (
+                        <button onClick={() => clearVehicleIssue(v)} className="bg-emerald-600 text-white px-2 py-1 rounded text-[11px] font-bold">
+                          Mark Fixed
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex gap-2 pt-1">
+                    <button
+                      onClick={() => {
+                        const val = prompt('Enter updated odometer reading:', String(v.current_odometer || ''));
+                        if (val) updateVehicleOdometer(v, val);
+                      }}
+                      className="bg-slate-800 border border-slate-700 px-3 py-1.5 rounded-lg text-xs"
+                    >
+                      Update Miles
+                    </button>
+                    <button
+                      onClick={() => flagVehicleIssue(v)}
+                      className="bg-amber-700/40 border border-amber-600 text-amber-200 px-3 py-1.5 rounded-lg text-xs"
+                    >
+                      Flag Issue / Notify Dave
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </section>
+          </div>
+        )}
+
+        {/* TAB 6: EXTENDED EVENTS, RECIPES & STRICTLY PRIVATE LEDGER */}
         {tab === 'more' && (
           <div className="space-y-4">
-            {/* SHARED EVENTS */}
-            <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-              <h2 className="font-bold text-base mb-1">Family &amp; Extended Events</h2>
-              <p className="text-xs text-slate-400 mb-3">Visible to sisters, moms &amp; dads</p>
-              <form onSubmit={addEvent} className="flex gap-2 mb-3">
+            <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+              <h2 className="font-bold text-base">Family &amp; Extended Events</h2>
+              <form onSubmit={addEvent} className="flex gap-2">
                 <input
                   value={eventInput}
                   onChange={(e) => setEventInput(e.target.value)}
-                  placeholder="Add kids' game, dinner, or event..."
+                  placeholder="Add game, dinner, or family event..."
                   className="flex-1 bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm"
                 />
                 <button className="bg-sky-600 px-4 py-2 rounded-xl text-sm font-semibold">Add</button>
@@ -691,23 +1271,12 @@ export default function FamilyHub() {
               </div>
             </section>
 
-            {/* RECIPE VAULT */}
-            <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-              <h2 className="font-bold text-base mb-2">Recipe Vault</h2>
-              <form onSubmit={addRecipe} className="space-y-2 mb-3">
-                <input
-                  value={recipeTitle}
-                  onChange={(e) => setRecipeTitle(e.target.value)}
-                  placeholder="Recipe name..."
-                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm"
-                />
+            <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+              <h2 className="font-bold text-base">Recipe Vault</h2>
+              <form onSubmit={addRecipe} className="space-y-2">
+                <input value={recipeTitle} onChange={(e) => setRecipeTitle(e.target.value)} placeholder="Recipe name..." className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm" />
                 <div className="flex gap-2">
-                  <input
-                    value={recipeIngredients}
-                    onChange={(e) => setRecipeIngredients(e.target.value)}
-                    placeholder="Key ingredients / dairy-free notes..."
-                    className="flex-1 bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs"
-                  />
+                  <input value={recipeIngredients} onChange={(e) => setRecipeIngredients(e.target.value)} placeholder="Ingredients / notes..." className="flex-1 bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs" />
                   <button className="bg-amber-600 px-4 py-2 rounded-xl text-xs font-semibold">Save</button>
                 </div>
               </form>
@@ -721,83 +1290,26 @@ export default function FamilyHub() {
               </div>
             </section>
 
-            {/* VEHICLE MAINTENANCE LOG */}
-            <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-              <h2 className="font-bold text-base mb-2">Vehicle Maintenance Log</h2>
-              <form onSubmit={addVehicleLog} className="space-y-2 mb-3">
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    value={carName}
-                    onChange={(e) => setCarName(e.target.value)}
-                    placeholder="Vehicle"
-                    className="bg-slate-800 border border-slate-700 rounded-xl px-3 py-1.5 text-xs"
-                  />
-                  <input
-                    value={carMiles}
-                    onChange={(e) => setCarMiles(e.target.value)}
-                    placeholder="Odometer miles"
-                    className="bg-slate-800 border border-slate-700 rounded-xl px-3 py-1.5 text-xs"
-                  />
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    value={carService}
-                    onChange={(e) => setCarService(e.target.value)}
-                    placeholder="Service (e.g., Oil change, wiper blades)..."
-                    className="flex-1 bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs"
-                  />
-                  <button className="bg-slate-700 px-4 py-2 rounded-xl text-xs font-semibold">Log</button>
-                </div>
-              </form>
-              <div className="space-y-1.5">
-                {realVehicleLogs.map((v) => (
-                  <div key={v.id} className="bg-slate-800/70 p-2.5 rounded-xl text-xs flex justify-between">
-                    <span><strong>{v.vehicle_name}:</strong> {v.service_type}</span>
-                    {v.odometer && <span className="text-slate-400">{v.odometer.toLocaleString()} mi</span>}
-                  </div>
-                ))}
-              </div>
-            </section>
-
-            {/* PERSONAL BILLS, ALLOWANCE & MONEY REQUESTS */}
-            <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-              <h2 className="font-bold text-base mb-1">{activeUser.display_name}&apos;s Private Bills &amp; Allowance</h2>
-              <p className="text-xs text-slate-400 mb-3">Scoped to {activeUser.display_name}&apos;s profile view</p>
-              <form onSubmit={addLedgerItem} className="space-y-2 mb-3">
+            <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+              <h2 className="font-bold text-base">My Private Bills, Allowance &amp; Requests</h2>
+              <p className="text-xs text-slate-400">Encrypted &amp; locked strictly to {myProfile.display_name}&apos;s login.</p>
+              <form onSubmit={addLedger} className="space-y-2">
                 <div className="grid grid-cols-3 gap-2">
-                  <select
-                    value={billType}
-                    onChange={(e) => setBillType(e.target.value as any)}
-                    className="bg-slate-800 border border-slate-700 rounded-xl px-2 py-1.5 text-xs"
-                  >
+                  <select value={billType} onChange={(e) => setBillType(e.target.value as any)} className="bg-slate-800 border border-slate-700 rounded-xl px-2 py-1.5 text-xs">
                     <option value="allowance">Allowance</option>
                     <option value="money_request">Money Request</option>
                     <option value="bill">Personal Bill</option>
                   </select>
-                  <input
-                    value={billTitle}
-                    onChange={(e) => setBillTitle(e.target.value)}
-                    placeholder="Item / Note"
-                    className="bg-slate-800 border border-slate-700 rounded-xl px-2 py-1.5 text-xs"
-                  />
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={billAmount}
-                    onChange={(e) => setBillAmount(e.target.value)}
-                    placeholder="$0.00"
-                    className="bg-slate-800 border border-slate-700 rounded-xl px-2 py-1.5 text-xs"
-                  />
+                  <input value={billTitle} onChange={(e) => setBillTitle(e.target.value)} placeholder="Description" className="bg-slate-800 border border-slate-700 rounded-xl px-2 py-1.5 text-xs" />
+                  <input type="number" step="0.01" value={billAmount} onChange={(e) => setBillAmount(e.target.value)} placeholder="$0.00" className="bg-slate-800 border border-slate-700 rounded-xl px-2 py-1.5 text-xs" />
                 </div>
-                <button className="w-full bg-indigo-600 py-2 rounded-xl text-xs font-semibold">Add Entry</button>
+                <button className="w-full bg-indigo-600 py-2 rounded-xl text-xs font-bold">Add Private Entry</button>
               </form>
               <div className="space-y-1.5">
-                {myPrivateLedger.map((item) => (
+                {ledger.map((item) => (
                   <div key={item.id} className="bg-slate-800/70 p-2.5 rounded-xl text-xs flex justify-between">
-                    <span>{item.service_type}</span>
-                    <span className="uppercase text-[10px] text-indigo-300">
-                      {item.vehicle_name.split(':')[2]?.replace('_', ' ')}
-                    </span>
+                    <span>{item.title} — <strong>${Number(item.amount).toFixed(2)}</strong></span>
+                    <span className="uppercase text-[10px] text-indigo-300">{item.entry_type.replace('_', ' ')}</span>
                   </div>
                 ))}
               </div>
